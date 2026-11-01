@@ -527,6 +527,134 @@ def setup_grok(force: bool) -> HostResult:
     return HostResult(status, message, True)
 
 
+# ---------------------------------------------------------------------------
+# 세션 시작 때 사라진 경로 다시 맞추기(version_drift_check 훅이 부른다)
+# ---------------------------------------------------------------------------
+
+# 명령 줄에서 namu_statusline.py 경로 하나를 뽑는다. 따옴표로 감싼 경로도 받는다.
+_NAMU_PATH_RE = re.compile(r"""["']?([^\s"']*""" + re.escape(STATUSLINE_MARKER) + r""")["']?""")
+# 경로 마디 가운데 판 번호처럼 생긴 것(플러그인 캐시의 `.../namu/0.1.106/...`).
+_VERSION_SEGMENT_RE = re.compile(r"(?:^|[/\\])v?(\d+\.\d+\.\d+)(?=[/\\])")
+
+
+def statusline_script_path(command: Optional[str]) -> Optional[Path]:
+    """명령 줄이 가리키는 namu_statusline.py의 절대 경로. 판정할 수 없으면 None.
+
+    나무 상태줄이 아니거나, 경로에 환경변수(`$`·`%`)가 들어 있거나, 상대 경로면 None —
+    이 셋은 지금 이 자리에서 파일이 있는지 틀림없이 알 수 없으므로 손대지 않는다.
+    `~`만 풀어 준다.
+    """
+    if not command or STATUSLINE_MARKER not in command:
+        return None
+    match = _NAMU_PATH_RE.search(command)
+    if match is None:
+        return None
+    text = match.group(1)
+    if "$" in text or "%" in text:
+        return None
+    path = Path(os.path.expanduser(text))
+    return path if path.is_absolute() else None
+
+
+def _version_in(command: Optional[str]) -> Optional[str]:
+    """명령 줄의 상태줄 경로에 든 판 번호. 없으면 None."""
+    path = statusline_script_path(command)
+    if path is None:
+        return None
+    found = _VERSION_SEGMENT_RE.findall(str(path))
+    return found[-1] if found else None
+
+
+def _grok_existing_command(settings_path: Path) -> Optional[str]:
+    """config.toml의 [ui.status_line] command 값. 없거나 못 읽으면 None."""
+    try:
+        text = settings_path.read_text(encoding="utf-8")
+    except Exception:
+        return None
+    inside = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            inside = stripped == "[ui.status_line]"
+            continue
+        if inside:
+            match = re.match(r'\s*command\s*=\s*"(.*)"\s*$', line)
+            if match:
+                return match.group(1)
+    return None
+
+
+def _host_command(host: Host) -> Optional[str]:
+    settings = load_settings(host.settings_path())
+    if not settings:
+        return None
+    existing = settings.get("statusLine")
+    if not isinstance(existing, dict):
+        return None
+    command = existing.get("command")
+    return command if isinstance(command, str) else None
+
+
+def _repair_line(restart_name: str, old: str, new: Optional[str]) -> str:
+    old_v, new_v = _version_in(old), _version_in(new)
+    if old_v and new_v and old_v != new_v:
+        change = f"{old_v} → {new_v}"
+    else:
+        change = f"{statusline_script_path(old)} → {statusline_script_path(new)}"
+    return (f"🌳 {restart_name}의 나무 상태줄이 지워진 판을 가리키고 있어 경로를 다시 "
+            f"맞췄습니다: {change}. 재시작하면 반영됩니다.")
+
+
+def _broken_line(restart_name: str, old: str) -> str:
+    return (f"⚠ {restart_name}의 나무 상태줄이 없는 파일을 가리키는데"
+            f"({statusline_script_path(old)}), 지금 깔린 판에서도 상태줄 스크립트를 찾지 "
+            "못해 고치지 못했습니다. `/namu:statusline-setup`을 실행하십시오.")
+
+
+def repair_missing_statuslines() -> list[str]:
+    """설정의 나무 상태줄이 **없는 파일**을 가리키면 지금 깔린 판 경로로 다시 맞춘다.
+
+    2026-11-01 HP 실사고: settings.json이 `usage-meter python3 .../namu/0.1.104/...`를
+    가리켰는데 0.1.104 폴더가 지워지고 0.1.106만 남아, 나무 상태줄이 아무 경고 없이
+    사라졌다. `/namu:update`는 업데이트 뒤 경로를 맞추지만, 클로드 코드의 자동 업데이트처럼
+    다른 길로 판이 바뀌면 아무도 맞추지 않는다. 그래서 세션을 열 때마다 본다.
+
+    손대는 것은 "나무 상태줄이고, 가리키는 파일이 없는" 경우뿐이다. 파일이 있으면(개발
+    클론을 가리키는 등) 그대로 두고, 나무가 아닌 상태줄은 보지도 않는다. 실제 갱신은
+    `setup_one`·`setup_grok`에 맡긴다 — 백업(`backup_settings`)과 앞 명령 보존
+    (`merge_command`)이 그쪽에 이미 있다. 파일만 읽으므로 네트워크를 쓰지 않는다.
+    돌려주는 것은 세션 시작에 찍을 줄 목록이며, 고칠 것이 없으면 빈 목록이다.
+    """
+    lines: list[str] = []
+    for host in HOSTS:
+        try:
+            old = _host_command(host)
+            path = statusline_script_path(old)
+            if path is None or path.exists():
+                continue
+            result = setup_one(host, force=False)
+            if result.status == "updated":
+                lines.append(_repair_line(host.restart_name, old, _host_command(host)))
+            elif result.status == "broken":
+                lines.append(_broken_line(host.restart_name, old))
+        except Exception:
+            continue    # 한 호스트가 실패해도 다른 호스트는 본다
+    try:
+        settings_path = _grok_settings_path()
+        old = _grok_existing_command(settings_path)
+        path = statusline_script_path(old)
+        if path is not None and not path.exists():
+            result = setup_grok(force=False)
+            if result.status == "updated":
+                lines.append(_repair_line(
+                    GROK_RESTART_NAME, old, _grok_existing_command(settings_path)))
+            elif result.status == "broken":
+                lines.append(_broken_line(GROK_RESTART_NAME, old))
+    except Exception:
+        pass
+    return lines
+
+
 def main(argv: list[str]) -> int:
     force = "--force" in argv
 

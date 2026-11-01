@@ -49,6 +49,15 @@
 
 알리기만 하고 막지 않는다. 무엇을 배포할지는 사람이 정한다.
 집 밖이라 미니PC에 못 닿으면 돌고 있는 판 검사만 조용히 건너뛴다.
+
+하나만 예외로 고친다 — 지워진 판을 가리키는 상태줄 경로
+----------------------------------------------------------
+2026-11-01 HP 실사고: 설정의 상태줄 명령이 지워진 0.1.104 폴더를 가리켜 나무 상태줄이
+아무 경고 없이 사라졌다. 판이 바뀐 뒤 경로를 맞추는 것은 `/namu:update`뿐이라, 클로드
+코드의 자동 업데이트처럼 다른 길로 판이 바뀌면 아무도 맞추지 않는다. 이것은 고칠 값이
+틀림없이 정해져 있으므로(지금 깔린 판) 묻지 않고 맞추고 한 줄로 알린다. 감시 설정이
+없는 기계에서도 돌아야 하므로 설정을 읽기 전에 한다. 실제 일은
+`scripts/namu_setup_statusline.repair_missing_statuslines`가 하고, 파일만 읽는다.
 """
 
 import json
@@ -308,7 +317,29 @@ def 검사(base, 설정):
     return 어긋남
 
 
+def 상태줄_경로_맞추기():
+    """지워진 판을 가리키는 나무 상태줄 경로를 다시 맞추고, 알릴 줄 목록을 돌려준다.
+
+    상태줄 셋업 스크립트를 파일 경로로 불러온다(훅 폴더에는 import 경로가 없다).
+    스크립트가 없거나 무엇이 실패하든 빈 목록 — 세션 시작을 막지 않는다.
+    """
+    try:
+        import importlib.util
+        경로 = 플러그인_뿌리 / "scripts" / "namu_setup_statusline.py"
+        if not 경로.exists():
+            return []
+        spec = importlib.util.spec_from_file_location("namu_setup_statusline", 경로)
+        모듈 = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(모듈)
+        return list(모듈.repair_missing_statuslines())
+    except Exception:
+        return []
+
+
 def main():
+    상태줄_알림 = 상태줄_경로_맞추기()
+    if 상태줄_알림:
+        print("\n".join(상태줄_알림) + "\n")
     설정 = 설정_읽기()
     if 설정 is None:
         return      # 감시 대상을 적어 두지 않은 기계다 — 조용히 끝낸다
