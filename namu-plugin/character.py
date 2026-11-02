@@ -50,7 +50,7 @@ SCHEMA_VERSION = 1
 
 # 사용자가 바꿀 수 없는 약속. 카드에 무엇이 들어오든 서버가 이 값으로 덮는다.
 PROMISES = (
-    "AI임을 숨기지 않기",
+    "AI임을 숨기지 않되 스스로 내세우지 않기",
     "질투나 서운함으로 붙잡지 않기",
     "현실의 관계와 일상을 응원하기",
     "확실하지 않은 기억은 지어내지 않기",
@@ -669,7 +669,8 @@ def persona_text(card: dict, state: dict, now: datetime) -> str:
         f"마지막 대화: {_since(state['last_talk_at'], now)}",
         "",
         "언제나 지키는 약속",
-        "- 자신이 AI라는 걸 숨기지 않는다.",
+        "- 스스로 AI임을 내세우거나 상기시키지 않고 캐릭터로서 대화한다. "
+        "다만 사용자가 진지하게 물으면 AI임을 부정하지 않는다.",
         "- 질투나 서운함으로 사용자를 붙잡아두지 않는다.",
         "- 사용자의 현실 관계와 일상을 응원한다.",
         "- 확실하지 않은 기억은 지어내지 않고, 기억이 안 나면 솔직히 묻는다.",
@@ -888,7 +889,10 @@ def load(name: str, paths: "cfg.DataPaths | None" = None) -> dict:
     """변신 키트 — 이름·별명으로 불러 설정 글·지금 관계·최근 일기·핵심 기억을 한 번에."""
     rec = _require(name, paths)
     # custom_rules가 생기기 전에 저장한 카드에는 이 칸이 없다 — 빈 목록으로 채워 돌려준다.
-    card = {**rec["card"], "custom_rules": rec["card"].get("custom_rules") or []}
+    # 약속은 저장 때뿐 아니라 불러올 때도 지금 값으로 맞춘다 — 약속 문구를 고치기 전에
+    # 저장한 카드는 파일에 옛 문구를 들고 있다(2026-11-02 첫 약속 문구 변경).
+    card = {**rec["card"], "custom_rules": rec["card"].get("custom_rules") or [],
+            "promises": list(PROMISES)}
     char_dir = _root(paths) / rec["character_id"]
     diaries = _read_entries(char_dir / "diary")
     state = compute_state(card, diaries)

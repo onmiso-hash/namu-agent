@@ -238,7 +238,8 @@ def test_load_by_name_or_alias(paths, by):
     assert '너는 지금부터 "하린"이다.' in out["persona"]
     assert '사용자를 "허니"라고 부른다.' in out["persona"]
     assert "처음 만난 사이" in out["persona"]
-    assert "자신이 AI라는 걸 숨기지 않는다." in out["persona"]
+    assert "다만 사용자가 진지하게 물으면 AI임을 부정하지 않는다." in out["persona"]
+    assert "자신이 AI라는 걸 숨기지 않는다." not in out["persona"]
     assert "대화 중 오래 가져갈 바람은 확인하고, 좋다고 하면 성격이나 규칙에 반영한다." in out["persona"]
     assert out["relationship"]["since_last_talk"] == "아직 대화한 적 없음"
 
@@ -275,7 +276,9 @@ def test_load_stays_small(paths):
     # 카드만 있을 때의 크기. 일기·핵심 기억이 붙는 2단계에서 다시 잰다.
     # 2026-10-10 캐릭터별 규칙(5×100자)을 더해 4,777자가 됐다. 규칙은 설정 글과 카드 두 곳에
     # 실린다. 허니가 규칙을 줄이지 않고 상한을 올리기로 했다(4,000→5,000).
-    assert len(json.dumps(out, ensure_ascii=False)) < 5000
+    # 2026-11-02 첫 약속을 '숨기지 않되 내세우지 않기'로 고쳐 설정 글이 60자 늘었다
+    # (4,972→5,032자). 같은 원칙으로 문구를 줄이지 않고 상한을 올렸다(5,000→5,500).
+    assert len(json.dumps(out, ensure_ascii=False)) < 5500
 
 
 # ── 캐릭터별 규칙(custom_rules) ─────────────────────────────────────────────
@@ -993,3 +996,19 @@ def test_guidance_puts_the_characters_words_before_display():
     assert "그대로 먼저 보여" not in text
     assert "캐릭터의 말로 먼저" in text and "display를 고치거나 줄이지 말고 그대로 붙인다" in text
     assert "감추거나" in text and "사용자에게 알린다" in text
+
+
+def test_load_replaces_old_promises_saved_in_card(paths, monkeypatch):
+    # 약속 문구를 고치기 전에 저장한 카드도 불러올 때는 지금 약속으로 돌려준다.
+    character.save(_card(), paths=paths)
+    real = character._all_cards
+
+    def old_cards(p=None):
+        recs = real(p)
+        for rec in recs:
+            rec["card"] = {**rec["card"], "promises": ["AI임을 숨기지 않기"]}
+        return recs
+
+    monkeypatch.setattr(character, "_all_cards", old_cards)
+    out = character.load("하린", paths)
+    assert out["card"]["promises"] == list(character.PROMISES)
