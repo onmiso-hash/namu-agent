@@ -120,7 +120,8 @@ def test_briefing_also_goes_to_user_visible_channel(tmp_path):
 
     `additionalContext`는 AI만 보고, 사용자 터미널에 뜨는 것은 `systemMessage`다.
     예전에는 전자만 있어서 "사람이 읽기 좋게" 다듬은 브리핑을 정작 사람이 못 봤다.
-    두 통로의 내용이 같아야 한다 — 화면용만 따로 요약하면 그 순간 두 벌이 갈라진다.
+    화면용을 따로 요약하면 두 벌이 갈라지므로, 화면 글은 같은 함수에서 AI에게 하는
+    지시만 뺀 판이다(2026-11-27) — 화면의 모든 줄이 AI 글에도 있어야 한다.
     """
     machine = "hp"
     fake_home = tmp_path / "fake_home"
@@ -134,8 +135,13 @@ def test_briefing_also_goes_to_user_visible_channel(tmp_path):
 
     assert result.returncode == 0
     data = json.loads(result.stdout)
-    assert data["systemMessage"] == data["hookSpecificOutput"]["additionalContext"]
-    assert "visible-task" in data["systemMessage"]
+    화면 = data["systemMessage"]
+    ai = data["hookSpecificOutput"]["additionalContext"]
+    assert "visible-task" in 화면
+    assert all(줄 in ai.splitlines() for 줄 in 화면.splitlines())
+    # AI에게 하는 지시는 AI 쪽에만 있다
+    for 지시 in ("되묻지 말고", "착수하기 전에", "`/namu`로 봅니다"):
+        assert 지시 in ai and 지시 not in 화면
 
 
 def test_reads_project_dir_from_stdin_cwd_ignores_dot_namu_tasks(tmp_path):

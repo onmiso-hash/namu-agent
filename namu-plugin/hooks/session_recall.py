@@ -67,7 +67,7 @@ def main() -> None:
             md = build_compact_markdown(project_dir)
             if md is None:
                 sys.exit(0)
-            _emit(md)
+            _emit(md, md)
             return
 
         # 활성화(marker)돼 있으면 다른 PC에서 쌓인 교훈을 먼저 당겨온다 — pull로
@@ -78,15 +78,18 @@ def main() -> None:
 
         with sqlite3.connect(cfg.NAMU_DB_PATH) as conn:
             md = build_brief_markdown(conn, cfg.NAMU_MACHINE, project_dir)
+            screen = build_brief_markdown(
+                conn, cfg.NAMU_MACHINE, project_dir, for_human=True
+            )
 
         if md is None:
             sys.exit(0)
-        _emit(md)
+        _emit(md, screen or md)
     except Exception:
         sys.exit(0)
 
 
-def _emit(md: str) -> None:
+def _emit(md: str, screen: str) -> None:
     # 같은 브리핑을 두 통로로 내보낸다(namu-64 결함B, 사용자 결정 2026-07-31).
     #   additionalContext → AI 컨텍스트에만 들어간다(화면에 안 뜬다)
     #   systemMessage     → 사용자 터미널에 표시된다
@@ -94,10 +97,12 @@ def _emit(md: str) -> None:
     # 정작 사람이 한 번도 보지 못했다(사용자 지적: "브리핑 내역이 안떴어").
     # AI가 매 세션 옮겨 적는 규약으로 때우지 않은 이유는 그게 지켜진다는 보장이
     # 없기 때문이다 — 훅이 직접 내보내면 AI의 협조와 무관하게 항상 뜬다.
+    # 화면 쪽(screen)은 같은 글에서 AI에게 하는 지시만 뺀 판이다(2026-11-27 — 사람이
+    # 읽을 필요 없는 지시 네 문장이 매 세션 화면을 채웠다. build_brief_markdown 참고).
     print(
         json.dumps(
             {
-                "systemMessage": md,
+                "systemMessage": screen,
                 "hookSpecificOutput": {
                     "hookEventName": "SessionStart",
                     "additionalContext": md,

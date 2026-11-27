@@ -93,15 +93,24 @@ def behind_ahead(repo):
     return behind, ahead
 
 
+def is_backup(name):
+    """이름에 backup이 든 폴더는 떠 둔 복사본이다.
+
+    복사본은 원격을 따라가지 않으므로 늘 뒤처져 보이고, 그러면 세션마다 쓸모없는
+    경고가 나온다(2026-11-27: namu-voice-plugin-backup-20261115가 매번 걸렸다).
+    """
+    return "backup" in name.lower()
+
+
 def find_repos(base):
-    """일감 폴더 자신과 그 바로 아래 폴더들 가운데 저장소인 것."""
+    """일감 폴더 자신과 그 바로 아래 폴더들 가운데 저장소인 것(백업 복사본은 뺀다)."""
     found = []
     top = git(base, "rev-parse", "--show-toplevel")
     if top:
         found.append(top)
     try:
         for name in sorted(os.listdir(base)):
-            if name.startswith("."):
+            if name.startswith(".") or is_backup(name):
                 continue
             path = os.path.join(base, name)
             if os.path.isdir(path) and is_repo(path) and path not in found:
@@ -129,18 +138,15 @@ def mode_session():
     if not 뒤처진:
         return
 
-    줄 = ["### ⚠ 코드 저장소가 원격보다 뒤처져 있습니다", ""]
+    줄 = ["### ⚠ 코드 저장소가 원격보다 뒤처져 있습니다"]
     for repo, behind, ahead in 뒤처진:
         이름 = os.path.basename(repo)
         꼬리 = ", 이 기계에만 있는 커밋 %d개" % ahead if ahead else ""
         줄.append("- **%s** — 원격에 새 커밋 %d개%s (`%s`)" % (이름, behind, 꼬리, repo))
-    줄 += [
-        "",
-        "**여기 적힌 폴더의 코드를 읽거나 고치기 전에 먼저 사용자에게 알리고 "
-        "`git -C <폴더> pull` 승인을 받으십시오.** 원격에서 이미 끝난 일을 다시 "
-        "만드는 사고가 2026-09-08에 실제로 있었습니다. 낡은 코드를 근거로 "
-        "\"이 기능은 없다\"고 단정하지 마십시오.",
-    ]
+    줄.append(
+        "**이 폴더의 코드를 읽거나 고치기 전에 사용자에게 알리고 `git -C <폴더> pull` "
+        "승인을 받으십시오.** 낡은 코드를 근거로 \"이 기능은 없다\"고 단정하지 마십시오."
+    )
     print("\n".join(줄))
 
 

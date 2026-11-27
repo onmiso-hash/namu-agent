@@ -90,6 +90,19 @@ def test_저장소_뒤처짐_알림이_cp949_콘솔에서도_나온다(tmp_path,
     assert "원격에 새 커밋 1개" in 글
 
 
+def test_이름에_backup이_든_저장소는_경고하지_않는다(tmp_path, 뒤처진_저장소):
+    """떠 둔 복사본은 늘 뒤처져 보여 매 세션 쓸모없는 경고가 났다(2026-11-27)."""
+    일감 = tmp_path / "work"
+    일감.mkdir()
+    뒤처진_저장소.rename(일감 / "plugin-backup-20261115")
+    home = tmp_path / "home"
+    home.mkdir()
+    r = _run("repo_sync_check.py", home, "session",
+             PYTHONIOENCODING="utf-8", CLAUDE_PROJECT_DIR=str(일감))
+    assert r.returncode == 0
+    assert r.stdout.decode("utf-8").strip() == ""
+
+
 def test_판_어긋남_알림이_cp949_콘솔에서도_나온다(tmp_path):
     """캐시에 적힌 결과를 찍게 해 ssh·원격 없이 출력 경로만 본다."""
     home = tmp_path / "home"

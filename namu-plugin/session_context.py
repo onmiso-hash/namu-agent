@@ -528,7 +528,7 @@ _WELCOME_MARKDOWN = (
 )
 
 
-def _build_memo_section(brief: bool = False) -> list[str]:
+def _build_memo_section(brief: bool = False, for_human: bool = False) -> list[str]:
     """붙어 있는 스틱노트 섹션(namu-56). 한 장도 없으면 빈 목록(섹션 자체 없음).
 
     task/교훈보다 **앞에** 놓는다 — 메모는 사용자가 "이거 좀 갖고 있어"라고 맡긴
@@ -561,7 +561,10 @@ def _build_memo_section(brief: bool = False) -> list[str]:
             lines.append(f"- {summary}  (id `{short_id}`)")
         else:
             lines.append(f"- {summary}  ({stamp} {m.get('machine', '')} · id `{short_id}`)")
-    lines.append("※ 다 쓴 메모는 `namu_memo_remove`로 떼세요(떼면 파일에서 사라집니다).\n")
+    if for_human:
+        lines.append("")
+    else:
+        lines.append("※ 다 쓴 메모는 `namu_memo_remove`로 떼세요(떼면 파일에서 사라집니다).\n")
     return lines
 
 
@@ -647,8 +650,15 @@ def _other_room_count_line(other_rows: list[dict[str, str | None]]) -> str | Non
     return f"다른 방에 열린 작업 {len(other_rows)}개{pin_note}"
 
 
-def build_brief_markdown(conn, machine: str, project_dir: str | Path) -> str | None:
+def build_brief_markdown(
+    conn, machine: str, project_dir: str | Path, for_human: bool = False
+) -> str | None:
     """세션을 처음 열 때의 짧은 브리핑 — 경고·쪽지·이 방 작업(맨 위만 `다음:`)·다른 방 개수.
+
+    `for_human=True`는 사용자 화면(systemMessage)용이다 — 내용은 같고 AI에게 하는
+    지시 문장 넷(쪽지 떼기·이어서 하자·상세 먼저 읽기·`/namu` 안내)만 뺀다
+    (2026-11-27 사용자 요청: `/clear` 뒤 출력이 너무 많다). 화면용 요약을 따로 만들지
+    않고 같은 함수에서 지시만 빼는 이유는, 두 벌을 따로 두면 내용이 갈라지기 때문이다.
 
     교훈과 최근 활동은 싣지 않는다(위 주석). 이 방에 열린 작업이 없으면 닫힌 작업의
     이월 후보를 싣는다 — 그것도 이어받기라서다. 보일 것이 하나도 없고 교훈도 0건이면
@@ -661,7 +671,7 @@ def build_brief_markdown(conn, machine: str, project_dir: str | Path) -> str | N
     warning = _collect_warnings(project_dir, machine, tasks_dir)
 
     parts: list[str] = ["## 🌳 NAMU — 이어받기\n"]
-    memo_section = _build_memo_section(brief=True)
+    memo_section = _build_memo_section(brief=True, for_human=for_human)
     parts.extend(memo_section)
 
     open_tasks = find_open_tasks(tasks_dir)
@@ -673,9 +683,10 @@ def build_brief_markdown(conn, machine: str, project_dir: str | Path) -> str | N
         room_lines, missing_next = _build_this_room_lines(open_tasks, pins, rest_next=False)
         parts.append(f"### 📂 이 방 열린 작업 {len(open_tasks)}개")
         parts.extend(room_lines)
-        parts.append("")
-        parts.append(_BRIEF_RESUME_NOTE)
-        parts.append(_RESUME_READ_FIRST_NOTE)
+        if not for_human:
+            parts.append("")
+            parts.append(_BRIEF_RESUME_NOTE)
+            parts.append(_RESUME_READ_FIRST_NOTE)
         if missing_next:
             parts.append(f"⚠ \"다음\" 기록이 없는 작업 {missing_next}개")
     else:
@@ -692,7 +703,8 @@ def build_brief_markdown(conn, machine: str, project_dir: str | Path) -> str | N
     if other_line:
         parts.append("")
         parts.append(other_line)
-    parts.append(f"\n---\n{_FULL_BRIEFING_HINT}")
+    if not for_human:
+        parts.append(f"\n---\n{_FULL_BRIEFING_HINT}")
     result = "\n".join(parts)
     if warning:
         result = warning + "\n" + result
