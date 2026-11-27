@@ -22,7 +22,9 @@ import naite  # noqa: E402
 import sessions  # noqa: E402
 import weekly_check as wc  # noqa: E402
 
-그릇_시작 = datetime(2026, 9, 12, 5, 53, tzinfo=timezone.utc)
+# 오늘 기준으로 잡는다. 예전에는 2026-09-12로 박아 두었는데, 점검은 최근 28일만
+# 보므로 날이 지나자 가짜 세션이 기간 밖으로 밀려 시험 둘이 실패했다(2026-11-27 발견).
+그릇_시작 = (datetime.now(timezone.utc) - timedelta(days=10)).replace(microsecond=0)
 
 # 이름 -> 그 세션의 마지막 발화 시각
 세션들 = {
@@ -207,3 +209,45 @@ def test_어떻게_쟀는지_출력에_밝힌다(monkeypatch, capsys):
     나온것 = capsys.readouterr().out
     assert "지금 규칙으로 잰 근거: 대화 기록을 다시 읽음 2세션 · 저장된 숫자 그대로 1세션" in 나온것
     assert "실제보다 높게 나올 수 있습니다" in 나온것
+
+
+# ---------------------------------------------------------------------------
+# 시험·음성 세션 가르기 (2026-11-27)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("위치, 방, 기대", [
+    ("/home/onmiso/project", None, "사람"),
+    ("/home/onmiso/voice-session", None, "음성"),
+    ("/tmp/claude-1000/-home-onmiso-project-abc/scratchpad", None, "시험"),
+    ("/tmp", None, "시험"),
+    ("/home/onmiso/tmpwork", None, "사람"),
+    (None, "voice-session", "음성"),
+    (None, "apptest", "사람"),      # 방 이름만으로는 임시 폴더인지 알 수 없다
+])
+def test_세션_종류를_가른다(위치, 방, 기대):
+    assert wc.세션_종류(위치, 방) == 기대
+
+
+def test_시험_세션은_평균과_빠짐에서_뺀다(tmp_path, monkeypatch):
+    """임시 폴더에서 띄운 시험 세션이 분모에 섞이면 사람 세션의 평균이 낮게 보인다."""
+    끝 = datetime.now(timezone.utc) - timedelta(hours=2)
+    위치들 = {"work": "/home/me/project", "probe": "/tmp/claude/scratchpad"}
+    for 이름 in 위치들:
+        (tmp_path / ("%s.jsonl" % 이름)).write_text("", encoding="utf-8")
+
+    def 세션_읽기(파일):
+        return {"발화": [((끝 - timedelta(minutes=10)).isoformat(), "첫 말"),
+                         (끝.isoformat(), "끝 말")],
+                "작업위치": 위치들[파일.stem]}
+
+    monkeypatch.setattr(naite, "기록_뿌리", tmp_path)
+    monkeypatch.setattr(naite, "세션_읽기", 세션_읽기)
+    monkeypatch.setattr(naite, "되돌림_찾기",
+                        lambda 세션: [{"갈래": "말로 되돌림"}] * 3)
+    monkeypatch.setattr(sessions, "since", lambda 기준: [])
+    monkeypatch.setattr(sessions, "load_all", lambda: [])
+
+    잰값 = wc.어긋남_재기()
+
+    assert (잰값.건수, 잰값.세션수, 잰값.빠짐) == (3, 1, 1)
+    assert 잰값.따로 == {"시험": (3, 1)}

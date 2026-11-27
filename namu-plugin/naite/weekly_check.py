@@ -45,6 +45,7 @@ import json
 import os
 import pathlib
 import sys
+import tempfile
 from datetime import datetime, timedelta, timezone
 from typing import NamedTuple
 
@@ -72,6 +73,48 @@ class 어긋남_잰값(NamedTuple):
     빠짐: int          # 종료 훅이 돌았어야 하는데 안 돈 세션
     옛_세션수: int     # 옛 정의의 분모 — 어긋남이 한 건이라도 있었던 세션
     근거: dict = {}    # 어떻게 쟀나 -> 세션 수 ("대화 기록"·"원문"·"원문·옛 거절"·"저장값")
+    따로: dict = {}    # 평균에서 뺀 세션 종류 -> (어긋남, 세션 수) ("시험"·"음성")
+
+
+def 세션_종류(작업위치, 방=None):
+    """세션을 사람이 일한 것(`사람`)·시험용 자동 세션(`시험`)·음성 프로그램(`음성`)으로 가른다.
+
+    2026-11-27 점검에서 최근 28일 166세션 가운데 84개가 사람이 일한 세션이 아니었다 —
+    임시 폴더에서 시험하려고 띄운 세션 40개(세션당 어긋남 0.15)와 음성 프로그램이 띄운
+    세션 44개(0.89)다. 이것들이 분모에 섞여 사람 세션의 2.63이 1.57로 보였고, 종료
+    훅이 안 돈 세션 67개라는 경고도 61개가 이 세션들이었다. 그래서 주된 지표에서 뺀다.
+
+    작업위치(대화 기록의 cwd)가 있으면 그것으로, 없으면(대화 기록이 지워진 옛 측정
+    항목) 측정 그릇에 남은 방 이름으로 가른다 — 방 이름만으로는 임시 폴더인지 알 수
+    없어 그때는 음성 프로그램만 가려낸다.
+    """
+    위치 = str(작업위치 or "").replace("\\", "/")
+    if not 위치:
+        return "음성" if 방 == "voice-session" else "사람"
+    if "voice-session" in 위치.split("/"):
+        return "음성"
+    임시 = {"/tmp", tempfile.gettempdir().replace("\\", "/").rstrip("/")}
+    if any(위치.lower() == r.lower() or 위치.lower().startswith(r.lower() + "/")
+           for r in 임시):
+        return "시험"
+    return "사람"
+
+
+def _작업위치(파일):
+    """대화 기록에서 세션을 연 폴더(cwd)만 빨리 읽는다. 못 찾으면 None."""
+    try:
+        with open(파일, encoding="utf-8", errors="replace") as f:
+            for i, 줄 in enumerate(f):
+                if '"cwd"' in 줄:
+                    try:
+                        return json.loads(줄).get("cwd")
+                    except Exception:
+                        pass
+                if i > 200:
+                    break
+    except Exception:
+        pass
+    return None
 
 
 def 어긋남_재기():
@@ -122,6 +165,7 @@ def 어긋남_재기():
 
     잰것 = {}   # session_id -> (어긋남, 구조표지, 사람 발화 수)
     근거 = {}   # session_id -> 어떻게 쟀나
+    종류 = {}   # session_id -> 세션_종류
     기록_파일 = {파일.stem: 파일 for 파일 in naite.대화_기록_파일들()}
     for 항목 in sessions.since(기준):
         세션_id = str(항목["session_id"])
@@ -136,6 +180,9 @@ def 어긋남_재기():
                 방식 = "대화 기록"
         잰것[세션_id] = (어긋남, 표지, 발화수)
         근거[세션_id] = 방식
+        종류[세션_id] = 세션_종류(
+            _작업위치(기록_파일[세션_id]) if 세션_id in 기록_파일 else None,
+            항목.get("project"))
     측정시작 = 측정_시작_시각()
     끊긴때 = datetime.now(timezone.utc) - timedelta(minutes=30)
     빠짐 = 0
@@ -159,6 +206,9 @@ def 어긋남_재기():
             len(세션["발화"]),
         )
         근거[세션_id] = "대화 기록"
+        종류[세션_id] = 세션_종류(세션.get("작업위치"))
+        if 종류[세션_id] != "사람":
+            continue            # 시험·음성 세션은 종료 훅이 빠졌는지 따지지 않는다
         끝난때 = _시각(세션["발화"][-1][0])
         if 끝난때 is None:
             continue
@@ -168,14 +218,22 @@ def 어긋남_재기():
             continue            # 방금까지 말이 오간 세션 — 아직 안 끝났다
         빠짐 += 1
 
-    전체 = sum(어긋남 for 어긋남, _, _ in 잰것.values())
-    표지 = sum(표 for _, 표, _ in 잰것.values())
-    세션수 = sum(1 for _, _, 발화수 in 잰것.values() if 발화수 > 0)
-    옛_세션수 = sum(1 for 어긋남, _, _ in 잰것.values() if 어긋남)
+    따로 = {}
+    for 세션_id, (어긋남, _, 발화수) in 잰것.items():
+        갈래 = 종류.get(세션_id, "사람")
+        if 갈래 != "사람" and 발화수 > 0:
+            옛 = 따로.get(갈래, (0, 0))
+            따로[갈래] = (옛[0] + 어긋남, 옛[1] + 1)
+    사람 = {k: v for k, v in 잰것.items() if 종류.get(k, "사람") == "사람"}
+    전체 = sum(어긋남 for 어긋남, _, _ in 사람.values())
+    표지 = sum(표 for _, 표, _ in 사람.values())
+    세션수 = sum(1 for _, _, 발화수 in 사람.values() if 발화수 > 0)
+    옛_세션수 = sum(1 for 어긋남, _, _ in 사람.values() if 어긋남)
     근거_셈 = {}
-    for 방식 in 근거.values():
+    for 세션_id in 사람:
+        방식 = 근거[세션_id]
         근거_셈[방식] = 근거_셈.get(방식, 0) + 1
-    return 어긋남_잰값(전체, 세션수, 표지, 빠짐, 옛_세션수, 근거_셈)
+    return 어긋남_잰값(전체, 세션수, 표지, 빠짐, 옛_세션수, 근거_셈, 따로)
 
 
 _근거_말 = {
@@ -361,7 +419,9 @@ def 주된흐름():
     docs = 교훈_읽기()
     지난 = 지난_점검(docs)
 
-    건수, 세션수, 표지, 빠짐, 옛_세션수, 근거 = 어긋남_재기()
+    잰값 = 어긋남_재기()
+    건수, 세션수, 표지, 빠짐, 옛_세션수, 근거 = 잰값[:6]
+    따로 = getattr(잰값, "따로", {}) or {}
     A = 건수 / 세션수 if 세션수 else 0.0
     B = 표지 / 세션수 if 세션수 else 0.0
     # 옛 정의 — 어긋남이 있었던 세션만 분모로 삼던 값. 지난 점검들과 이어 보려고 둔다.
@@ -382,8 +442,12 @@ def 주된흐름():
     # 기준 시간대를 명시한다. 시간대 없이 호스트 시계를 읽으면 기계마다 날짜가
     # 갈려 점검 기록끼리 견줄 수 없게 된다(test_record_time.py가 이것을 막는다).
     지금 = datetime.now(기준_시간대)
-    보존 = ("%d일" % (지금 - datetime.fromtimestamp(오래된, 기준_시간대)).days
-            if 오래된 else "모름")
+    # 보존 기간이 아니라 남아 있는 것 중 가장 오래된 파일의 나이다. 예전에는 "대화
+    # 기록 보존 95일"로 찍혀 "약 28일이면 사라진다"는 안내와 어긋나 보였다(2026-11-27:
+    # 182개 중 28일이 넘은 것은 3개뿐이었다).
+    보존 = ("가장 오래된 대화 기록 %d일 전"
+            % (지금 - datetime.fromtimestamp(오래된, 기준_시간대)).days
+            if 오래된 else "대화 기록 없음")
 
     print()
     print("  나무 주간 점검 — %s" % 지금.strftime("%Y-%m-%d"))
@@ -402,8 +466,13 @@ def 주된흐름():
         견줌_B = 화살(B, 지난값(지난, "세션당 구조 표지"))
     print("    세션당 어긋남: %.2f 건   %s" % (A, 견줌_A))
     print("    세션당 구조 표지: %.2f 건   %s" % (B, 견줌_B))
-    print("    (어긋남 %d건 / 사람이 말한 세션 %d개, 최근 %d일, 대화 기록 보존 %s)"
+    print("    (어긋남 %d건 / 사람이 말한 세션 %d개, 최근 %d일, %s)"
           % (건수, 세션수, 최근_일수, 보존))
+    if 따로:
+        이름 = {"시험": "임시 폴더의 시험용 세션", "음성": "음성 프로그램 세션"}
+        print("    (평균에서 뺀 세션 — %s)" % ", ".join(
+            "%s %d개·어긋남 %d건" % (이름.get(g, g), n, a)
+            for g, (a, n) in sorted(따로.items())))
     print("    옛 정의(어긋남 있던 세션 %d개로 나눔): %.2f 건   %s"
           % (옛_세션수, 옛_A, 화살(옛_A, 지난_옛)))
     if 근거:
