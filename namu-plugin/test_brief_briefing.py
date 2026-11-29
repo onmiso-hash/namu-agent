@@ -192,3 +192,90 @@ def test_hooks_json_checks_run_only_outside_compact():
     for g in checks:
         names = set(g.get("matcher", "").split("|"))
         assert names == {"startup", "resume", "clear", "new", "load"}
+
+
+# ── 상시 주의 본문 블록(2026-11-29) ─────────────────────────────────────────
+# 매 입력에는 prompt_reminder가 한 줄만 붙이므로, 본문 전체는 세션을 켤 때와 압축 직후에
+# session_recall이 한 번 싣는다. 사용자 화면(systemMessage)에는 싣지 않는다.
+
+def _write_always_profile(fake_home: Path, n: int = 1, body: str = "핵심은 굵게 쓴다") -> None:
+    import yaml
+
+    path = fake_home / ".namu" / "memory" / "profile.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    docs = [
+        {"id": f"A{i}", "subject": f"상시 주의 — 규칙{i}", "summary": f"요약{i}",
+         "reason": "생략", "body": body, "tags": ["상시"],
+         "timestamp": "2026-11-29T00:00:00+09:00"}
+        for i in range(n)
+    ] + [
+        {"id": "B", "subject": "거주지", "summary": "서울에 산다", "reason": "생략",
+         "body": "생략", "tags": ["개인배경"], "timestamp": "2026-11-29T00:00:00+09:00"}
+    ]
+    path.write_text(
+        "".join("---\n" + yaml.safe_dump(d, allow_unicode=True) for d in docs),
+        encoding="utf-8",
+    )
+
+
+_ALWAYS_HEADING = "## ⚠ 상시 주의 (세션 앞머리 한 번 — 매 입력에는 한 줄 알림만 붙는다)"
+
+
+def test_recall_hook_startup_includes_always_block(tmp_path):
+    fake_home = tmp_path / "fake_home"
+    (fake_home / ".namu" / "memory").mkdir(parents=True)
+    (fake_home / ".namu" / "memory" / "learnings.yaml").write_text("", encoding="utf-8")
+    _write_always_profile(fake_home)
+    project_dir = tmp_path / "project"
+    _make_task(fake_home / ".namu" / "tasks" / "project", "hook-task", "hp", "훅 다음 할 일")
+
+    result = _run_recall_hook(fake_home, {"cwd": str(project_dir), "source": "startup"})
+    assert result.returncode == 0, result.stderr
+    data = json.loads(result.stdout)
+    ctx = data["hookSpecificOutput"]["additionalContext"]
+    assert "## 🌳 NAMU — 이어받기" in ctx
+    assert _ALWAYS_HEADING + "\n- **상시 주의 — 규칙0** — 핵심은 굵게 쓴다" in ctx
+    assert "서울에 산다" not in ctx
+    # 화면용에는 싣지 않는다 — AI에게 하는 지시다
+    assert "상시 주의" not in data["systemMessage"]
+
+
+def test_recall_hook_compact_includes_always_block(tmp_path):
+    fake_home = tmp_path / "fake_home"
+    (fake_home / ".namu" / "memory").mkdir(parents=True)
+    _write_always_profile(fake_home)
+    project_dir = tmp_path / "project"
+    _make_task(fake_home / ".namu" / "tasks" / "project", "hook-task", "hp", "훅 다음 할 일")
+
+    result = _run_recall_hook(fake_home, {"cwd": str(project_dir), "source": "compact"})
+    assert result.returncode == 0, result.stderr
+    data = json.loads(result.stdout)
+    ctx = data["hookSpecificOutput"]["additionalContext"]
+    assert ctx.startswith("## 🌳 NAMU — 압축 뒤 이어받기")
+    assert _ALWAYS_HEADING in ctx and "핵심은 굵게 쓴다" in ctx
+    assert "상시 주의" not in data["systemMessage"]
+    assert not (fake_home / ".namu" / "db" / "namu.db").exists()
+
+
+def test_recall_hook_compact_without_task_still_sends_always_block(tmp_path):
+    """이어받을 작업이 없어도 압축은 앞선 대화를 요약해 버리므로 상시 주의는 다시 싣는다."""
+    fake_home = tmp_path / "fake_home"
+    (fake_home / ".namu" / "memory").mkdir(parents=True)
+    _write_always_profile(fake_home)
+
+    result = _run_recall_hook(fake_home, {"cwd": str(tmp_path / "empty"), "source": "compact"})
+    assert result.returncode == 0, result.stderr
+    data = json.loads(result.stdout)
+    assert data["hookSpecificOutput"]["additionalContext"].startswith(_ALWAYS_HEADING)
+    assert "systemMessage" not in data
+
+
+def test_recall_hook_always_block_is_capped(tmp_path):
+    fake_home = tmp_path / "fake_home"
+    (fake_home / ".namu" / "memory").mkdir(parents=True)
+    _write_always_profile(fake_home, n=10, body="가" * 500)
+
+    result = _run_recall_hook(fake_home, {"cwd": str(tmp_path / "empty"), "source": "compact"})
+    ctx = json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert ctx.endswith("- (이하 생략 — 전체는 namu_search로 조회)")
+    assert len(ctx) < 2000 + 500

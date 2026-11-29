@@ -8,6 +8,12 @@
 세션을 켤 때는 build_brief_markdown()(줄인 브리핑), 대화를 압축한 직후에는
 build_compact_markdown()(맨 위 작업의 `다음:` 블록만)을 Claude Code 컨텍스트에 주입한다.
 전체 브리핑은 `/namu`로 본다.
+
+두 경우 모두 끝에 상시 주의 본문 블록(`profile_always.build_block`)을 덧붙인다
+(2026-11-29) — 매 입력에는 `prompt_reminder.py`가 한 줄 알림만 붙이므로, 대조할 조항은
+여기서 실어야 한다. 압축 뒤에 다시 싣는 이유는 압축이 앞선 대화를 요약해 버리기
+때문이다(경위는 `prompt_reminder.py` 머리글). 이 블록은 AI에게 하는 지시라 사용자
+화면(systemMessage)에는 싣지 않는다.
 어떤 에러가 나도 exit 0 (훅이 세션 시작을 막으면 안 됨).
 """
 import json
@@ -48,6 +54,21 @@ def _ensure_db(cfg) -> None:
     db.ensure_indexes()
 
 
+def _always_block() -> str | None:
+    """상시 주의 본문 블록. 실패하면 None — 이것 때문에 브리핑까지 사라지면 안 된다."""
+    try:
+        import profile_always
+
+        return profile_always.build_block()
+    except Exception:
+        return None
+
+
+def _join(*parts: str | None) -> str | None:
+    kept = [p for p in parts if p]
+    return "\n\n".join(kept) if kept else None
+
+
 def main() -> None:
     try:
         # 네이티브 Windows 파이프 stdout은 cp949라 이모지 출력 시 UnicodeEncodeError로
@@ -64,10 +85,11 @@ def main() -> None:
         # 압축 직후에도 SessionStart가 다시 불린다(source="compact"). 한 세션에서 수십 번
         # 일어나므로 받아오기·색인 맞추기 없이 이어받을 `다음:` 블록만 낸다(2026-10-09).
         if data.get("source") == "compact":
-            md = build_compact_markdown(project_dir)
+            compact = build_compact_markdown(project_dir)
+            md = _join(compact, _always_block())
             if md is None:
                 sys.exit(0)
-            _emit(md, md)
+            _emit(md, compact)
             return
 
         # 활성화(marker)돼 있으면 다른 PC에서 쌓인 교훈을 먼저 당겨온다 — pull로
@@ -82,14 +104,15 @@ def main() -> None:
                 conn, cfg.NAMU_MACHINE, project_dir, for_human=True
             )
 
-        if md is None:
+        full = _join(md, _always_block())
+        if full is None:
             sys.exit(0)
-        _emit(md, screen or md)
+        _emit(full, screen or md)
     except Exception:
         sys.exit(0)
 
 
-def _emit(md: str, screen: str) -> None:
+def _emit(md: str, screen: str | None) -> None:
     # 같은 브리핑을 두 통로로 내보낸다(namu-64 결함B, 사용자 결정 2026-07-31).
     #   additionalContext → AI 컨텍스트에만 들어간다(화면에 안 뜬다)
     #   systemMessage     → 사용자 터미널에 표시된다
@@ -99,18 +122,16 @@ def _emit(md: str, screen: str) -> None:
     # 없기 때문이다 — 훅이 직접 내보내면 AI의 협조와 무관하게 항상 뜬다.
     # 화면 쪽(screen)은 같은 글에서 AI에게 하는 지시만 뺀 판이다(2026-11-27 — 사람이
     # 읽을 필요 없는 지시 네 문장이 매 세션 화면을 채웠다. build_brief_markdown 참고).
-    print(
-        json.dumps(
-            {
-                "systemMessage": screen,
-                "hookSpecificOutput": {
-                    "hookEventName": "SessionStart",
-                    "additionalContext": md,
-                },
-            },
-            ensure_ascii=False,
-        )
-    )
+    # 화면에 낼 것이 없으면(브리핑 없이 상시 주의 블록만 있을 때) systemMessage를 뺀다.
+    out: dict = {
+        "hookSpecificOutput": {
+            "hookEventName": "SessionStart",
+            "additionalContext": md,
+        },
+    }
+    if screen:
+        out = {"systemMessage": screen, **out}
+    print(json.dumps(out, ensure_ascii=False))
 
 
 if __name__ == "__main__":

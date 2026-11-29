@@ -3,17 +3,36 @@
 # requires-python = ">=3.12"
 # dependencies = ["PyYAML>=6.0", "python-ulid>=3.0.0", "python-dotenv>=1.0.0", "tzdata>=2024.1", "typing-extensions>=4.0"]
 # ///
-"""UserPromptSubmit 훅 — 상시 주의사항을 사용자 입력마다 다시 올린다(namu-62 ②).
+"""UserPromptSubmit 훅 — 사용자 입력마다 상시 주의 **한 줄 알림**을 붙인다(namu-62 ②).
 
-왜 세션 시작 1회로는 부족한가: 규칙이 기억에 **있는데도** 어겨진 사고가 실제로
-있었다(2026-07-26). 원인은 "몰라서"가 아니라 **답을 쓰기 직전에 대조하지 않아서**다.
-세션 앞머리에 한 번 스친 규칙은 긴 세션 뒤 답을 쓰는 시점에는 화면 밖에 있다.
-그래서 규칙이 필요한 바로 그 시점(=사용자가 말을 걸어 답을 쓰기 직전)에 올린다.
+## 왜 매 입력에 무언가를 붙이나 (namu-62 ②, 2026-07-26 사고)
 
-무엇을 올리나: `profile.yaml`에서 `상시` 태그가 붙은 사실만. 그릇을 새로 만들지
+규칙이 기억에 **있는데도** 어겨진 사고가 실제로 있었다. 원인은 "몰라서"가 아니라
+**답을 쓰기 직전에 대조하지 않아서**다. 세션 앞머리에 한 번 스친 규칙은 긴 세션 뒤
+답을 쓰는 시점에는 화면 밖에 있다. 그래서 규칙이 필요한 바로 그 시점(=사용자가 말을
+걸어 답을 쓰기 직전)에 대조하라고 알린다.
+
+## 왜 본문 전체가 아니라 한 줄인가 (2026-11-29 나눔)
+
+처음에는 `상시` 사실의 본문 전체(약 800자)를 매 입력에 붙였다. 2026-11-29 토큰 점검에서
+이 글이 **사용자가 말할 때마다 한 벌씩 대화에 쌓인다**는 것이 드러났다 — 한 세션에
+40벌이 넘게 들어가 있었다. 그래서 둘로 나눴다.
+  - 본문 전체는 `session_recall.py`(SessionStart)가 세션을 켤 때 **한 번** 싣는다.
+    대화를 압축한 직후(`source == "compact"`)에도 다시 싣는다 — 압축이 앞선 대화를
+    요약해 버리므로, 거기서 다시 실어야 본문이 얼마나 멀리 밀려날 수 있는지가 압축 한
+    번 사이로 묶인다.
+  - 이 훅은 매 입력에 주제만 담은 한 줄을 붙인다. 원래 목적(답을 쓰기 직전의 대조)은
+    "지금 대조하라"는 이 한 줄로 지켜지고, 대조할 조항은 앞머리 블록에 있다.
+
+한 줄은 사실의 주제(`subject`)에서 만들어 사실을 고치면 저절로 따라 바뀐다. 고르기와
+글 만들기는 `profile_always.py` 한 곳에 있다 — 두 훅이 따로 고르면 "알림은 4가지라는데
+앞머리에는 3가지"처럼 어긋난다.
+
+무엇을 고르나: `profile.yaml`에서 `상시` 태그가 붙은 사실만. 그릇을 새로 만들지
 않는 이유는 이런 규칙이 이미 profile(사실·선호)의 내용이기 때문이고, 태그로 고르는
-이유는 profile 전체를 매번 올리면 무거워서 아무도 안 읽기 때문이다. 등록은
-`namu_record(bowl='profile', kind='fact', tags=['상시'], ...)` 한 번이면 된다.
+이유는 profile 전체를 올리면 무거워서 아무도 안 읽기 때문이다. 등록은
+`namu_record(bowl='profile', tags=['상시'], ...)` 한 번이면 된다. 상시 사실이 없으면
+아무것도 붙이지 않는다.
 
 어떤 에러가 나도 exit 0 (훅이 입력을 막으면 안 된다).
 """
@@ -22,57 +41,6 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
-
-# 매 입력에 붙는 글이라 상한을 둔다 — 길어지면 정작 읽히지 않는다.
-_MAX_TOTAL_CHARS = 2000
-
-
-def _one_line(fact: dict) -> str:
-    """이 사실을 매 입력에 붙일 한 덩어리로 만든다.
-
-    **여기서는 요약이 아니라 본문(body)을 우선한다.** 다른 화면과 반대인데 이유가
-    분명하다: 이 훅의 목적은 "규칙을 몰라서가 아니라 답을 쓰기 직전에 대조하지 않아
-    어긴다"는 사고를 막는 것이라(namu-62 ②), 지켜야 할 조항 자체가 화면에 있어야
-    쓸모가 있다. 요약만 띄우면 "규칙이 있다"는 사실만 알리고 규칙은 안 알리는 셈이다.
-
-    3층 도입 전 항목(`statement` 한 칸)도 그대로 읽힌다. 폴백은 profile.layers
-    한 곳에 두는 게 원칙이지만, 이 훅은 sys.path를 main 안에서 손보는 독립
-    스크립트라 최상단에서 profile을 import할 수 없다. 그래서 import에 실패해도 죽지
-    않고 옛 이름으로 읽는다 — 상시 주의가 조용히 꺼지는 것이 이 훅에서 가장 나쁜
-    실패다.
-    """
-    try:
-        import config as _cfg
-        import profile as _profile
-
-        summary, _reason, body = _profile.layers(fact)
-        omitted = _cfg.is_omitted(body)
-    except Exception:
-        summary = fact.get("summary") or fact.get("statement") or ""
-        body = fact.get("body") or ""
-        omitted = body.strip() == "생략"
-
-    text = body if (body and not omitted) else summary
-    return " ".join(str(text).split())
-
-
-def _render(facts: list[dict]) -> str | None:
-    lines = []
-    used = 0
-    for fact in facts:
-        subject = str(fact.get("subject") or "").strip()
-        statement = _one_line(fact)
-        if not statement:
-            continue
-        line = f"- **{subject}** — {statement}" if subject else f"- {statement}"
-        if used + len(line) > _MAX_TOTAL_CHARS:
-            lines.append("- (이하 생략 — 전체는 namu_search로 조회)")
-            break
-        lines.append(line)
-        used += len(line)
-    if not lines:
-        return None
-    return "## ⚠ 상시 주의 (매 입력 재알림)\n" + "\n".join(lines)
 
 
 def main() -> None:
@@ -84,13 +52,10 @@ def main() -> None:
         except Exception:
             pass
 
-        import config as cfg
-        import profile
+        import profile_always
 
-        always_tag = getattr(cfg, "PROFILE_ALWAYS_TAG", "상시")
-        facts = [f for f in profile.active() if always_tag in (f.get("tags") or [])]
-        md = _render(facts)
-        if md is None:
+        line = profile_always.build_nudge()
+        if not line:
             sys.exit(0)
 
         print(
@@ -98,7 +63,7 @@ def main() -> None:
                 {
                     "hookSpecificOutput": {
                         "hookEventName": "UserPromptSubmit",
-                        "additionalContext": md,
+                        "additionalContext": line,
                     }
                 },
                 ensure_ascii=False,

@@ -44,10 +44,11 @@ LEARNINGS_YAML_PATH = NAMU_DATA_ROOT / "memory" / "learnings.yaml"
 # 같은 memory/ 폴더에 함께 두되 파일은 분리한다(성격이 다른 지식: 사실 vs 교훈).
 PROFILE_YAML_PATH = NAMU_DATA_ROOT / "memory" / "profile.yaml"
 
-# 이 태그가 붙은 profile 사실은 세션 시작 1회가 아니라 **사용자 입력마다** 다시
-# 올라온다(namu-62 ②, hooks/prompt_reminder.py). 규칙을 몰라서가 아니라 답을 쓰기
-# 직전에 대조하지 않아 어긴 사고가 실제로 있었기 때문에, 필요한 시점에 화면 안에
-# 있게 하는 장치다. profile 전체를 올리지 않는 이유는 무거우면 안 읽히기 때문.
+# 이 태그가 붙은 profile 사실은 세션 앞머리(시작·압축 직후)에 본문 전체가 실리고,
+# **사용자 입력마다** 주제 한 줄 알림이 붙는다(namu-62 ②, profile_always.py ·
+# hooks/session_recall.py · hooks/prompt_reminder.py). 규칙을 몰라서가 아니라 답을 쓰기
+# 직전에 대조하지 않아 어긴 사고가 실제로 있었기 때문에, 필요한 시점에 대조하게 하는
+# 장치다. profile 전체를 올리지 않는 이유는 무거우면 안 읽히기 때문.
 PROFILE_ALWAYS_TAG = "상시"
 
 # 메모(스틱노트) — namu-56. 앞의 두 그릇과 결정적으로 다른 점은 **append-only가
@@ -488,8 +489,9 @@ FIELDS: tuple[Field, ...] = (
         name="tags",
         bowls=("learnings", "profile", "memo", "attachments"),
         required_in=(),
-        desc="꼬리표 목록. 개인 사실에 '상시'를 붙이면 세션 시작 1회가 아니라 "
-             "사용자 입력마다 다시 올라온다. 작업일지는 받지 않는다 — 거기서 꼬리표에 "
+        desc="꼬리표 목록. 개인 사실에 '상시'를 붙이면 세션 앞머리(시작·압축 직후)에 "
+             "본문이 실리고 사용자 입력마다 대조하라는 한 줄 알림이 붙는다. 작업일지는 "
+             "받지 않는다 — 거기서 꼬리표에 "
              "해당하는 것은 status다.",
         example="['상시', '출력규칙']",
     ),
