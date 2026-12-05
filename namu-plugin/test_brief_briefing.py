@@ -82,7 +82,12 @@ def test_brief_other_rooms_are_one_count_line(tmp_path):
     conn.close()
 
     assert "다른 방에 열린 작업 2개" in md
-    assert "deploy-1" not in md and "read-1" not in md
+    # 다른 방 목록은 개수 한 줄뿐이다. 가장 최근인 read-1은 ⏩(바로 전 세션의 인계)
+    # 칸에만 나온다(2026-12-05) — 목록 줄로는 나오지 않는다.
+    assert "deploy-1" not in md
+    assert [l for l in md.splitlines() if "read-1" in l] == [
+        "### ⏩ 바로 전 세션의 인계 — **read-1** (naite 방, `07-02 09:00`)"
+    ]
 
 
 def test_brief_memo_has_id_but_no_stamp(tmp_path, monkeypatch):
@@ -114,6 +119,116 @@ def test_brief_no_open_task_but_other_room(tmp_path):
     conn.close()
     assert "에는 열린 작업이 없습니다" in md
     assert "다른 방에 열린 작업 1개" in md
+
+
+# ── 바로 전 세션의 인계(⏩, 2026-12-05 사고) ───────────────────────────────────
+# 지휘석에서 "이어서 하자"를 받았는데 이 방 맨 위의 낡은 책갈피 작업을 집었다 — 바로 전
+# 세션이 다른 방에 남긴 인계가 "다른 방 N개" 숫자 속에 묻혔기 때문이다.
+
+_HANDOFF_HEAD = "### ⏩ 바로 전 세션의 인계"
+
+
+def _set_pin(tmp_path, slug, ts):
+    import task_resolve
+    task_resolve.set_pin(_cfg.tasks_dir_for(tmp_path), "hp", slug, ts)
+
+
+def _brief(tmp_path, for_human=False):
+    conn = _setup_mem_db([])
+    md = _sc.build_brief_markdown(conn, "hp", tmp_path, for_human=for_human)
+    conn.close()
+    return md
+
+
+def test_handoff_other_room_newer(tmp_path):
+    _two_tasks(tmp_path)
+    _make_other_room_task(
+        "namu-voice-plugin", "voice-token", "토큰 문제부터 본다",
+        log_lines=["[시작] 2026-07-01 10:05:00 hp · 시작",
+                   "[다음] 2026-07-01 10:06:00 hp · 토큰 문제부터 본다",
+                   "  왜: 재시작마다 끊긴다"],
+    )
+    md = _brief(tmp_path)
+
+    assert (f"{_HANDOFF_HEAD} — **voice-token** (namu-voice-plugin 방, `07-01 10:06`)"
+            "\n  - 다음: 토큰 문제부터 본다\n  - 왜: 재시작마다 끊긴다") in md
+    # ⏩는 이 방 목록 앞에 선다
+    assert md.index(_HANDOFF_HEAD) < md.index("### 📂 이 방 열린 작업")
+    assert _sc._BRIEF_HANDOFF_NOTE in md
+    assert _sc._BRIEF_RESUME_NOTE not in md
+    assert "project 칸에 `namu-voice-plugin`" in md
+
+
+def test_handoff_beats_stale_pin(tmp_path):
+    _two_tasks(tmp_path)
+    _set_pin(tmp_path, "older-task", "2026-06-30 08:00:00")
+    _make_other_room_task("namu-voice-plugin", "voice-token", "토큰 문제부터",
+                          log_lines=["[시작] 2026-07-01 10:05:00 hp · 시작"])
+    md = _brief(tmp_path)
+
+    assert "#### 📌 **older-task**" in md  # 맨 위는 여전히 책갈피 작업
+    assert f"{_HANDOFF_HEAD} — **voice-token**" in md
+    assert _sc._BRIEF_HANDOFF_NOTE in md
+
+
+def test_no_handoff_when_pin_is_newer(tmp_path):
+    _two_tasks(tmp_path)
+    _make_other_room_task("namu-voice-plugin", "voice-token", "토큰 문제부터",
+                          log_lines=["[시작] 2026-07-01 10:05:00 hp · 시작"])
+    _set_pin(tmp_path, "older-task", "2026-07-01 11:00:00")
+    md = _brief(tmp_path)
+
+    assert _HANDOFF_HEAD not in md
+    assert _sc._BRIEF_RESUME_NOTE in md
+    assert _sc._BRIEF_HANDOFF_NOTE not in md
+
+
+def test_no_handoff_when_top_is_latest_output_unchanged(tmp_path, monkeypatch):
+    _two_tasks(tmp_path)
+    _make_other_room_task("onnamu-project", "deploy-1", "다른 방 다음",
+                          log_lines=["[시작] 2026-06-01 09:00:00 hp · 시작"])
+    md = _brief(tmp_path)
+
+    # 인계 판정을 끈 판과 글자 하나 다르지 않아야 한다(회귀 방지)
+    monkeypatch.setattr(_sc, "_find_previous_handoff", lambda *a, **k: None)
+    assert md == _brief(tmp_path)
+    assert _HANDOFF_HEAD not in md
+    assert _sc._BRIEF_RESUME_NOTE in md
+
+
+def test_handoff_when_this_room_has_no_open_task(tmp_path):
+    _make_other_room_task("namu-voice-plugin", "voice-token", "토큰 문제부터",
+                          log_lines=["[시작] 2026-07-01 10:05:00 hp · 시작"])
+    md = _brief(tmp_path)
+
+    assert md != _sc._WELCOME_MARKDOWN
+    assert f"{_HANDOFF_HEAD} — **voice-token**" in md
+    assert "에는 열린 작업이 없습니다" in md
+    assert md.index(_HANDOFF_HEAD) < md.index("에는 열린 작업이 없습니다")
+    assert _sc._BRIEF_HANDOFF_NOTE in md
+    assert "project 칸에 `namu-voice-plugin`" in md
+
+
+def test_handoff_for_human_hides_instructions(tmp_path):
+    _two_tasks(tmp_path)
+    _make_other_room_task("namu-voice-plugin", "voice-token", "토큰 문제부터",
+                          log_lines=["[시작] 2026-07-01 10:05:00 hp · 시작"])
+    md = _brief(tmp_path, for_human=True)
+
+    assert f"{_HANDOFF_HEAD} — **voice-token**" in md
+    assert _sc._BRIEF_HANDOFF_NOTE not in md
+    assert _sc._BRIEF_RESUME_NOTE not in md
+    assert "project 칸에" not in md
+    assert _sc._RESUME_READ_FIRST_NOTE not in md
+
+
+def test_handoff_for_human_no_open_task_hides_instructions(tmp_path):
+    _make_other_room_task("namu-voice-plugin", "voice-token", "토큰 문제부터",
+                          log_lines=["[시작] 2026-07-01 10:05:00 hp · 시작"])
+    md = _brief(tmp_path, for_human=True)
+
+    assert f"{_HANDOFF_HEAD} — **voice-token**" in md
+    assert _sc._BRIEF_HANDOFF_NOTE not in md
 
 
 def test_compact_only_top_task_block(tmp_path):

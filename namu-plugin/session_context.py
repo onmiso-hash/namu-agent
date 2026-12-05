@@ -641,6 +641,73 @@ _BRIEF_RESUME_NOTE = (
 )
 
 
+# 바로 전 세션의 인계(2026-12-05 사고). 지휘석(`project` 방)에서 "이어서 하자"를 받았는데
+# 짧은 브리핑은 이 방 열린 작업만 보여 주고 "맨 위 작업부터"라고 지시했다. 이 방 맨 위는
+# 11월에 꽂힌 낡은 책갈피 작업이었고, 바로 전 세션이 다른 방(`namu-voice-plugin`)에
+# 남긴 `[다음]`은 "다른 방에 열린 작업 N개" 숫자 속에 묻혀 AI가 낡은 작업을 집었다.
+#
+# 판정: 모든 방의 열린 작업 중 마지막 기록 시각(last_ts)이 가장 늦은 것을 `latest`로
+# 고른다. 이 방 맨 위 작업의 기준 시각은 max(그 작업의 last_ts, 그 작업에 꽂힌 책갈피의
+# 꽂은 시각)이다 — 책갈피를 꽂은 것도 "다음엔 이것"이라는 사용자의 최근 의사이기 때문이다.
+# `latest`가 맨 위 작업과 다르고 그 기준 시각보다 나중이면(이 방에 열린 작업이 없으면
+# 무조건) ⏩ 칸을 세우고 지시를 ⏩ 쪽으로 돌린다. 같은 작업이면 출력은 예전 그대로다.
+_BRIEF_HANDOFF_NOTE = (
+    "⏩는 **바로 전 세션이 남긴 인계**입니다(모든 방을 통틀어 가장 최근에 기록된 열린 "
+    "작업). 사용자가 대상을 지목하지 않고 \"이어서 하자\"고만 하면 **되묻지 말고 ⏩ "
+    "바로 전 세션의 인계의 `다음:`부터 착수하세요**. 이 방 작업과 책갈피(📌)는 사용자가 "
+    "지목할 때만 잡습니다."
+)
+
+
+def _handoff_other_room_note(project: str) -> str:
+    """⏩ 작업이 다른 방 것일 때 붙이는 기록 위치 안내."""
+    return (
+        f"⏩ 작업은 `{project}` 방의 작업입니다 — 그 작업을 기록할 때는 namu_record의 "
+        f"project 칸에 `{project}`를 적으세요."
+    )
+
+
+def _find_previous_handoff(
+    all_rows: list[dict[str, str | None]],
+    room_name: str,
+    open_tasks: list[Path],
+    pins: dict[str, dict[str, str]],
+) -> dict[str, str | None] | None:
+    """바로 전 세션의 인계(⏩)로 세울 작업 행. 세울 것이 없으면 None(판정은 위 주석).
+
+    `all_rows`는 `open_tasks_briefing()`(모든 방) 결과, `pins`는 이 방의 `pins_by_slug`.
+    시각은 둘 다 `YYYY-MM-DD HH:MM:SS` 문자열이라 문자열 비교로 선후를 가린다.
+    """
+    dated = [r for r in all_rows if r.get("last_ts")]
+    if not dated:
+        return None
+    latest = max(dated, key=lambda r: r["last_ts"] or "")
+    if not open_tasks:
+        return latest
+    top = open_tasks[0]
+    if latest["project"] == room_name and latest["slug"] == top.name:
+        return None
+    ts = _latest_log_ts(top / "log.md")
+    candidates = [f"{ts[0]} {ts[1]}"] if ts else []
+    pin = pins.get(top.name)
+    if pin and pin.get("ts"):
+        candidates.append(pin["ts"])
+    if candidates and (latest["last_ts"] or "") <= max(candidates):
+        return None
+    return latest
+
+
+def _build_handoff_lines(row: dict[str, str | None]) -> list[str]:
+    """⏩ 칸 — 머리 한 줄 + ▸와 같은 `다음:`/`왜:` 하위 줄(`_build_next_block` 재사용)."""
+    last_ts = row["last_ts"] or ""
+    when = last_ts[5:16]
+    head = (
+        f"### ⏩ 바로 전 세션의 인계 — **{row['slug']}** "
+        f"({row['project']} 방, `{when}`)"
+    )
+    return [head + _build_next_block(row.get("next") or "", row.get("why")), ""]
+
+
 def _other_room_count_line(other_rows: list[dict[str, str | None]]) -> str | None:
     """다른 방은 개수 한 줄만 — 목록은 그 방에 들어가거나 `/namu`로 볼 때 의미가 있다."""
     if not other_rows:
@@ -675,18 +742,33 @@ def build_brief_markdown(
     parts.extend(memo_section)
 
     open_tasks = find_open_tasks(tasks_dir)
-    other_rows = [r for r in open_tasks_briefing() if r["project"] != tasks_dir.name]
+    all_rows = open_tasks_briefing()
+    other_rows = [r for r in all_rows if r["project"] != tasks_dir.name]
     other_line = _other_room_count_line(other_rows)
+    pins = pins_by_slug(tasks_dir)
+
+    # 바로 전 세션의 인계(2026-12-05 사고, `_BRIEF_HANDOFF_NOTE` 위 주석) — 있으면 쪽지
+    # 다음·이 방 목록 앞에 ⏩ 칸을 세우고 AI 지시를 그쪽으로 돌린다.
+    handoff = _find_previous_handoff(all_rows, tasks_dir.name, open_tasks, pins)
+    handoff_notes: list[str] = []
+    if handoff is not None:
+        parts.extend(_build_handoff_lines(handoff))
+        handoff_notes.append(_BRIEF_HANDOFF_NOTE)
+        if handoff["project"] != tasks_dir.name:
+            handoff_notes.append(_handoff_other_room_note(handoff["project"] or ""))
+        handoff_notes.append(_RESUME_READ_FIRST_NOTE)
 
     if open_tasks:
-        pins = pins_by_slug(tasks_dir)
         room_lines, missing_next = _build_this_room_lines(open_tasks, pins, rest_next=False)
         parts.append(f"### 📂 이 방 열린 작업 {len(open_tasks)}개")
         parts.extend(room_lines)
         if not for_human:
             parts.append("")
-            parts.append(_BRIEF_RESUME_NOTE)
-            parts.append(_RESUME_READ_FIRST_NOTE)
+            if handoff_notes:
+                parts.extend(handoff_notes)
+            else:
+                parts.append(_BRIEF_RESUME_NOTE)
+                parts.append(_RESUME_READ_FIRST_NOTE)
         if missing_next:
             parts.append(f"⚠ \"다음\" 기록이 없는 작업 {missing_next}개")
     else:
@@ -695,10 +777,18 @@ def build_brief_markdown(
         if carryover:
             parts.append(f"### ⏭ 다음 작업 후보 (마감 task 이월: {closed_task.name})")
             parts.append(f"- {carryover}")
-        elif not memo_section and not other_line and not db.recall(conn, limit=1):
+        elif (
+            handoff is None
+            and not memo_section
+            and not other_line
+            and not db.recall(conn, limit=1)
+        ):
             return (warning + "\n" if warning else "") + _WELCOME_MARKDOWN
         else:
             parts.append(f"이 방({tasks_dir.name})에는 열린 작업이 없습니다.")
+        if handoff_notes and not for_human:
+            parts.append("")
+            parts.extend(handoff_notes)
 
     if other_line:
         parts.append("")
